@@ -410,6 +410,49 @@ three-output exports.
 
 ---
 
+## Cutie (video object segmentation) — Convert to ONNX (optional)
+
+[Cutie](https://github.com/hkchengrex/Cutie) (MIT) propagates masks through a
+video with a memory bank. It is not a SAM-style encoder/prompt-decoder model,
+so it does not use the SAM inference contract above: `samexporter.export_cutie`
+only exports its four learned sub-networks, and a runtime drives them.
+
+| File | Inputs | Outputs |
+|---|---|---|
+| `cutie_<type>_image_encoder.onnx` | `image` | `f16`, `f8`, `f4`, `pix_feat`, `key`, `shrinkage`, `selection` |
+| `cutie_<type>_mask_encoder.onnx` | `image`, `pix_feat`, `sensory`, `masks` | `mask_value`, `new_sensory`, `obj_summaries` |
+| `cutie_<type>_memory_post.onnx` | `pix_feat`, `pixel_readout`, `sensory`, `last_mask`, `obj_memory`, `selector` | `mem_readout` |
+| `cutie_<type>_mask_decoder.onnx` | `f8`, `f4`, `memory_readout`, `sensory` | `new_sensory`, `logits`, `prob` |
+
+The memory bank and the pixel-memory attention (Cutie's `InferenceCore` and
+`MemoryManager`) are plain tensor operations and stay in the runtime. The
+mask decoder always returns `new_sensory`; like `InferenceCore`, keep the
+previous `sensory` on frames that are not scheduled for a sensory update.
+`f16` is not an input of the exported mask decoder because Cutie's decoder
+does not use it. Graphs
+have a fixed input size (`--image-size`, a multiple of 16, default 480) and
+one object. Images are RGB in `[0, 1]`; Cutie normalizes them inside the graph.
+
+```bash
+git clone https://github.com/hkchengrex/Cutie
+pip install hydra-core omegaconf einops
+# download a checkpoint, e.g. cutie-base-mega.pth, from the Cutie releases
+python -m samexporter.export_cutie \
+    --cutie-root Cutie \
+    --checkpoint cutie-base-mega.pth \
+    --model-type base \
+    --output output_models/cutie
+```
+
+Two upstream functions are swapped for ONNX-friendly equivalents only while
+exporting: the in-place index assignment in `QueryTransformer._get_aux_mask`
+becomes `torch.where`, and integer-factor `area` downsampling becomes
+`avg_pool2d`. With `cutie-base-mega.pth` at 480×480, ONNX Runtime (CPU) outputs
+match the unmodified PyTorch model to a maximum relative difference of about
+5e-5.
+
+---
+
 ## Prompt JSON format
 
 Prompts are JSON files containing a list of mark objects:
